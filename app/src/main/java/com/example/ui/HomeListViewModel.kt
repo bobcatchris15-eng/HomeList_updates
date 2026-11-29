@@ -329,12 +329,13 @@ class HomeListViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 val existing = repository.getHousehold(invite.householdId)
+                val payload = meshRuntime.exchangeViaInvite(invite, reconnect = existing != null)
                 if (existing != null) {
                     repository.setActiveHousehold(invite.householdId)
                     closeHouseholdSetup()
+                    showMessage("Reconnected to ${payload.householdName.ifBlank { existing.householdName }}")
                     return@launch
                 }
-                val payload = meshEngine.joinViaEndpoint(invite)
                 repository.joinHousehold(
                     householdId = invite.householdId,
                     householdName = payload.householdName.ifBlank { invite.householdName },

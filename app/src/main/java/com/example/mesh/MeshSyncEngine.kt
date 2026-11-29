@@ -63,6 +63,34 @@ internal class MeshRuntime(
         transport.withEndpoint { syncHouseholds() }
     }
 
+    suspend fun exchangeViaInvite(invite: HouseholdInvite, reconnect: Boolean = false): MeshGossipPayload =
+        syncLock.withLock {
+            transport.withEndpoint {
+                val snapshot = if (reconnect) {
+                    val household = checkNotNull(repository.getHousehold(invite.householdId))
+                    check(household.pairingCode.equals(invite.pairingCode, ignoreCase = true)) {
+                        "That invite does not match your existing household."
+                    }
+                    checkNotNull(repository.buildGossipPayload(invite.householdId))
+                } else {
+                    null
+                }
+                val response = transport.exchangeGossip(
+                    invite.endpointId,
+                    GossipRequestEnvelope(householdId = invite.householdId, pairingCode = invite.pairingCode, payload = snapshot)
+                )
+                val payload = response.payload?.takeIf {
+                    response.ok && it.householdId == invite.householdId && it.protocolVersion == 2
+                } ?: error(when (response.error) {
+                    "invalid_pairing_code" -> "The pairing code was rejected. Ask for a fresh invite."
+                    "unknown_household" -> "The peer no longer hosts this household."
+                    else -> "Could not reach the household. Leave the hub or inviting device online and try again."
+                })
+                if (reconnect) notifyChanges(repository.mergeGossipPayload(invite.householdId, payload))
+                payload
+            }
+        }
+
     private suspend fun syncHouseholds(): MeshPassResult = coroutineScope {
         val self = transport.localEndpointId()
         val device = repository.getDeviceConfig()
@@ -205,17 +233,5 @@ internal class MeshSyncEngine(private val runtime: MeshRuntime) : DefaultLifecyc
         } finally {
             _status.update { it.copy(isSyncing = false) }
         }
-    }
-
-    suspend fun joinViaEndpoint(invite: HouseholdInvite): MeshGossipPayload = runtime.transport.withEndpoint {
-        val response = runtime.transport.exchangeGossip(
-            invite.endpointId, GossipRequestEnvelope(householdId = invite.householdId, pairingCode = invite.pairingCode)
-        )
-        response.payload?.takeIf { response.ok && it.householdId == invite.householdId }
-            ?: error(when (response.error) {
-                "invalid_pairing_code" -> "The pairing code was rejected. Ask for a fresh invite."
-                "unknown_household" -> "The peer no longer hosts this household."
-                else -> "Could not join the household. Check the invite and try again."
-            })
     }
 }

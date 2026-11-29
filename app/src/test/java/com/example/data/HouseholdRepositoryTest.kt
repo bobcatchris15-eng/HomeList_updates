@@ -220,6 +220,51 @@ class HouseholdRepositoryTest {
     }
 
     @Test
+    fun freshHubInviteReconnectsExistingChildAndExchangesOfflineEdits() = runBlocking {
+        Room.inMemoryDatabaseBuilder(context, HomeListDatabase::class.java).build().useDb { database ->
+            val repository = HomeListRepository(database)
+            val child = repository.joinHousehold(
+                "home-v7", "Original home", "ABC234", "Ted", MemberRole.CHILD,
+                "terracotta", DeviceType.PHONE, initialPayload = null
+            )
+            repository.addGroceryItem("Offline milk", memberId = child.selfMemberId, memberName = "Ted")
+            val invite = HouseholdInvite("abc123".repeat(10), child.householdId, child.pairingCode)
+            val transport = object : MeshTransport {
+                override suspend fun start() = Unit
+                override suspend fun stop() = Unit
+                override suspend fun localEndpointId() = "test-device"
+                override suspend fun exchangeGossip(
+                    peerEndpointId: String, request: GossipRequestEnvelope
+                ): GossipResponseEnvelope {
+                    assertEquals(invite.endpointId, peerEndpointId)
+                    assertEquals(invite.pairingCode, request.pairingCode)
+                    assertEquals(child.selfMemberId, request.payload?.members?.single()?.id)
+                    assertEquals("Offline milk", request.payload?.groceryItems?.single()?.name)
+                    return GossipResponseEnvelope(true, payload = MeshGossipPayload(
+                        householdId = request.householdId,
+                        householdName = child.householdName,
+                        senderNodeId = "hub",
+                        senderEndpointId = peerEndpointId,
+                        hubEndpointId = peerEndpointId,
+                        sentAt = 1,
+                        groceryItems = listOf(GroceryItemEntity("hub-item", "Hub apples"))
+                    ))
+                }
+            }
+            val runtime = MeshRuntime(context, repository, transport)
+            runtime.exchangeViaInvite(invite, reconnect = true)
+
+            val reconnected = checkNotNull(repository.getConfig())
+            assertEquals(child.selfMemberId, reconnected.selfMemberId)
+            assertEquals(MemberRole.CHILD.name, reconnected.selfRole)
+            assertEquals(invite.endpointId, reconnected.hubEndpointId)
+            assertEquals(setOf("Offline milk", "Hub apples"), repository.getAllGroceryItems(child.householdId).map { it.name }.toSet())
+            assertEquals(1, repository.getAllMembers(child.householdId).size)
+        }
+        Unit
+    }
+
+    @Test
     fun inviteRoundTripsUrlEncodedHouseholdNames() {
         val invite = HouseholdInvite("abc123".repeat(10), "house-a", "ABC234", "Alex + Mia & family")
         assertEquals(invite, HouseholdInvite.parse(invite.toUri().toString()))
